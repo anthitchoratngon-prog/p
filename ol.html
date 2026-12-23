@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thần Long Cung Điện</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      overflow: hidden;
+      background: #070b18;
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100vh;
+      width: 100vw;
+    }
+    canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+    .hint {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 12px;
+      color: rgba(255, 240, 200, 0.7);
+      pointer-events: none;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div class="hint">Di chuột hoặc chạm tay để dẫn đường cho rồng bay quanh cung điện</div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let W = (canvas.width = innerWidth);
+    let H = (canvas.height = innerHeight);
+
+    let stars = [];
+    function initStars() {
+      stars = Array.from({ length: 110 }, () => ({
+        x: Math.random() * W,
+        y: Math.random() * H * 0.65,
+        r: Math.random() * 1.4 + 0.3,
+        p: Math.random() * Math.PI * 2
+      }));
+    }
+    initStars();
+
+    addEventListener('resize', () => {
+      W = canvas.width = innerWidth;
+      H = canvas.height = innerHeight;
+      initStars();
+    });
+
+    // Chuột / cảm ứng
+    const ptr = { x: W * 0.5, y: H * 0.38, active: false, lastMove: performance.now() };
+    function setPtr(x, y) {
+      ptr.x = x;
+      ptr.y = y;
+      ptr.active = true;
+      ptr.lastMove = performance.now();
+    }
+    addEventListener('mousemove', e => setPtr(e.clientX, e.clientY));
+    addEventListener('touchmove', e => e.touches[0] && setPtr(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+    addEventListener('touchstart', e => e.touches[0] && setPtr(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+
+    // Mây trôi
+    const clouds = Array.from({ length: 6 }, (_, i) => ({
+      x: Math.random() * W,
+      y: H * (0.12 + (i % 3) * 0.14),
+      w: 170 + Math.random() * 130,
+      h: 36 + Math.random() * 24,
+      speed: 10 + Math.random() * 14
+    }));
+
+    // Rồng đơn giản & mượt
+    const segCount = 34;
+    const segGap = 13;
+    const head = { x: W * 0.5, y: H * 0.38, a: 0, v: 190 };
+    const spine = Array.from({ length: segCount }, (_, i) => ({
+      x: head.x - i * segGap,
+      y: head.y,
+      a: 0,
+      r: Math.max(2.5, 16 * Math.pow(1 - i / segCount, 0.72))
+    }));
+
+    function norm(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
+
+    // Vẽ mái cong cung điện Á Đông
+    function drawCurvedRoof(cx, topY, halfW, height, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(cx, topY);
+      ctx.quadraticCurveTo(cx + halfW * 0.45, topY + height * 0.7, cx + halfW, topY + height * 0.58);
+      ctx.lineTo(cx + halfW * 0.88, topY + height);
+      ctx.lineTo(cx - halfW * 0.88, topY + height);
+      ctx.lineTo(cx - halfW, topY + height * 0.58);
+      ctx.quadraticCurveTo(cx - halfW * 0.45, topY + height * 0.7, cx, topY);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Vẽ đèn lồng đỏ nhỏ phát sáng
+    function drawLantern(x, y, time, phase) {
+      const sway = Math.sin(time * 2 + phase) * 2;
+      ctx.save();
+      ctx.translate(x + sway, y);
+      const glow = ctx.createRadialGradient(0, 6, 1, 0, 6, 18);
+      glow.addColorStop(0, 'rgba(255, 120, 40, 0.65)');
+      glow.addColorStop(1, 'rgba(255, 80, 20, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 6, 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#3a2214';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 4);
+      ctx.stroke();
+
+      ctx.fillStyle = '#e6392e';
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 4, 5.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Vẽ nền cung điện
+    function drawPalaceBackground(time) {
+      // Bầu trời đêm
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#070b1a');
+      sky.addColorStop(0.55, '#132040');
+      sky.addColorStop(1, '#261e38');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, H);
+
+      // Sao
+      for (const s of stars) {
+        const a = 0.25 + 0.6 * Math.abs(Math.sin(time * 1.3 + s.p));
+        ctx.fillStyle = `rgba(255, 248, 220, ${a})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Trăng tròn
+      const mx = W * 0.78;
+      const my = H * 0.22;
+      const mGlow = ctx.createRadialGradient(mx, my, 20, mx, my, 170);
+      mGlow.addColorStop(0, 'rgba(255, 242, 200, 0.32)');
+      mGlow.addColorStop(1, 'rgba(255, 242, 200, 0)');
+      ctx.fillStyle = mGlow;
+      ctx.beginPath();
+      ctx.arc(mx, my, 170, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff3cf';
+      ctx.beginPath();
+      ctx.arc(mx, my, 46, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Mây trôi
+      for (const c of clouds) {
+        ctx.fillStyle = 'rgba(200, 215, 245, 0.06)';
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, c.w * 0.5, c.h * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Dãy núi xa mờ
+      const groundY = H * 0.84;
+      ctx.fillStyle = '#0e162b';
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      ctx.lineTo(0, groundY - 40);
+      ctx.quadraticCurveTo(W * 0.22, groundY - 120, W * 0.48, groundY - 55);
+      ctx.quadraticCurveTo(W * 0.75, groundY - 145, W, groundY - 35);
+      ctx.lineTo(W, H);
+      ctx.closePath();
+      ctx.fill();
+
+      // Nền sân cung điện
+      ctx.fillStyle = '#090c14';
+      ctx.fillRect(0, groundY, W, H - groundY);
+
+      // Tường thành ngang
+      const wallY = groundY - 26;
+      ctx.fillStyle = '#141926';
+      ctx.fillRect(W * 0.08, wallY, W * 0.84, 30);
+
+      // Điện chính giữa (3 tầng mái cong)
+      const cx = W * 0.5;
+      const baseW = Math.min(280, W * 0.34);
+
+      // Tầng 1
+      ctx.fillStyle = '#1c1521';
+      ctx.fillRect(cx - baseW * 0.42, wallY - 56, baseW * 0.84, 56);
+      // Cửa sáng vàng ấm
+      ctx.fillStyle = '#f5b841';
+      ctx.fillRect(cx - 16, wallY - 34, 32, 34);
+      ctx.fillStyle = 'rgba(255, 200, 90, 0.22)';
+      ctx.beginPath();
+      ctx.arc(cx, wallY - 16, 48, 0, Math.PI * 2);
+      ctx.fill();
+      drawCurvedRoof(cx, wallY - 82, baseW * 0.56, 30, '#2a1f33');
+
+      // Tầng 2
+      ctx.fillStyle = '#1a1420';
+      ctx.fillRect(cx - baseW * 0.3, wallY - 120, baseW * 0.6, 40);
+      ctx.fillStyle = '#e09d36';
+      ctx.fillRect(cx - 24, wallY - 108, 12, 16);
+      ctx.fillRect(cx + 12, wallY - 108, 12, 16);
+      drawCurvedRoof(cx, wallY - 146, baseW * 0.42, 28, '#2f2238');
+
+      // Tầng 3 (đỉnh)
+      ctx.fillStyle = '#17121c';
+      ctx.fillRect(cx - baseW * 0.18, wallY - 174, baseW * 0.36, 30);
+      drawCurvedRoof(cx, wallY - 198, baseW * 0.28, 26, '#362740');
+      // Chóp vàng
+      ctx.fillStyle = '#ffd166';
+      ctx.fillRect(cx - 2, wallY - 212, 4, 15);
+      ctx.beginPath();
+      ctx.arc(cx, wallY - 214, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Hai lầu gác hai bên
+      for (const side of [-1, 1]) {
+        const lx = cx + side * Math.min(240, W * 0.29);
+        const lw = Math.min(110, W * 0.14);
+        ctx.fillStyle = '#16131f';
+        ctx.fillRect(lx - lw * 0.36, wallY - 46, lw * 0.72, 46);
+        ctx.fillStyle = '#d99632';
+        ctx.fillRect(lx - 7, wallY - 28, 14, 18);
+        drawCurvedRoof(lx, wallY - 68, lw * 0.54, 24, '#261c2e');
+
+        ctx.fillStyle = '#14111c';
+        ctx.fillRect(lx - lw * 0.22, wallY - 92, lw * 0.44, 26);
+        drawCurvedRoof(lx, wallY - 112, lw * 0.38, 22, '#2b2033');
+
+        // Đèn lồng dưới mái lầu gác
+        drawLantern(lx - lw * 0.4, wallY - 46, time, side * 1.2);
+        drawLantern(lx + lw * 0.4, wallY - 46, time, side * 2.1);
+      }
+
+      // Đèn lồng điện chính
+      drawLantern(cx - baseW * 0.46, wallY - 54, time, 0.4);
+      drawLantern(cx + baseW * 0.46, wallY - 54, time, 1.7);
+      drawLantern(cx - baseW * 0.34, wallY - 120, time, 2.5);
+      drawLantern(cx + baseW * 0.34, wallY - 120, time, 3.3);
+    }
+
+    // Vẽ con rồng đơn giản
+    function drawDragon(time) {
+      // Thân rồng
+      for (let i = spine.length - 1; i >= 1; i--) {
+        const s = spine[i];
+        const nx = -Math.sin(s.a);
+        const ny = Math.cos(s.a);
+
+        // Vây lưng ngắn
+        if (i % 2 === 0 && i < spine.length - 2) {
+          ctx.strokeStyle = '#ff9f1c';
+          ctx.lineWidth = Math.max(1.5, s.r * 0.22);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(s.x - Math.cos(s.a) * (s.r * 0.9), s.y - Math.sin(s.a) * (s.r * 0.9));
+          ctx.stroke();
+        }
+
+        const g = ctx.createRadialGradient(
+          s.x + nx * s.r * 0.25, s.y + ny * s.r * 0.25, s.r * 0.1,
+          s.x, s.y, s.r
+        );
+        g.addColorStop(0, '#ffe066');
+        g.addColorStop(0.65, '#d97706');
+        g.addColorStop(1, '#6b2f06');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Đuôi nhọn
+      const tail = spine[spine.length - 1];
+      const tx = tail.x - Math.cos(tail.angle || tail.a) * 20;
+      const ty = tail.y - Math.sin(tail.angle || tail.a) * 20;
+      const nx = -Math.sin(tail.a) * 6;
+      const ny = Math.cos(tail.a) * 6;
+      ctx.fillStyle = '#ff9f1c';
+      ctx.beginPath();
+      ctx.moveTo(tail.x + nx, tail.y + ny);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(tail.x - nx, tail.y - ny);
+      ctx.closePath();
+      ctx.fill();
+
+      // Đầu rồng gọn gàng
+      const h = spine[0];
+      ctx.save();
+      ctx.translate(h.x, h.y);
+      ctx.rotate(h.a);
+
+      // Râu cong nhẹ
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 2;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(14, side * 5);
+        ctx.quadraticCurveTo(2, side * 18, -14, side * (16 + Math.sin(time * 5 + side) * 4));
+        ctx.stroke();
+      }
+
+      // Sừng
+      ctx.strokeStyle = '#fff0c2';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(-4, side * 7);
+        ctx.quadraticCurveTo(-18, side * 15, -30, side * 10);
+        ctx.stroke();
+      }
+
+      // Mặt & mõm
+      const hg = ctx.createLinearGradient(-10, 0, 24, 0);
+      hg.addColorStop(0, '#78350f');
+      hg.addColorStop(0.55, '#d97706');
+      hg.addColorStop(1, '#ffe066');
+      ctx.fillStyle = hg;
+      ctx.beginPath();
+      ctx.moveTo(24, 0);
+      ctx.quadraticCurveTo(14, -12, -6, -11);
+      ctx.lineTo(-12, 0);
+      ctx.lineTo(-6, 11);
+      ctx.quadraticCurveTo(14, 12, 24, 0);
+      ctx.fill();
+
+      // Mắt sáng
+      ctx.fillStyle = '#fffbe0';
+      ctx.shadowColor = '#ffd166';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(6, -5.5, 2.5, 0, Math.PI * 2);
+      ctx.arc(6, 5.5, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.restore();
+    }
+
+    let time = 0;
+    let last = performance.now();
+
+    function loop(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+
+      // Tự bay hình số 8 nếu nghỉ di chuột > 2,5 giây
+      const auto = !ptr.active || (now - ptr.lastMove) > 2500;
+      const tx = auto ? W * 0.5 + Math.sin(time * 0.75) * Math.min(W * 0.34, 380) : ptr.x;
+      const ty = auto ? H * 0.34 + Math.sin(time * 1.5) * Math.min(H * 0.16, 130) : ptr.y;
+
+      const dx = tx - head.x;
+      const dy = ty - head.y;
+      const dist = Math.hypot(dx, dy);
+
+      head.a += norm(Math.atan2(dy, dx) - head.a) * (1 - Math.exp(-5 * dt));
+      const targetSpeed = auto ? 190 : Math.min(400, Math.max(40, dist * 2.2));
+      head.v += (targetSpeed - head.v) * (1 - Math.exp(-5 * dt));
+
+      const moveA = head.a + Math.sin(time * 4.2) * 0.08;
+      head.x += Math.cos(moveA) * head.v * dt;
+      head.y += Math.sin(moveA) * head.v * dt;
+
+      spine[0].x = head.x;
+      spine[0].y = head.y;
+      spine[0].a = moveA;
+
+      for (let i = 1; i < spine.length; i++) {
+        const p = spine[i - 1];
+        const c = spine[i];
+        const ang = Math.atan2(c.y - p.y, c.x - p.x);
+        const wave = Math.sin(time * 4.8 - i * 0.4) * 0.025 * (i / spine.length);
+        const fa = ang + wave;
+        c.x = p.x + Math.cos(fa) * segGap;
+        c.y = p.y + Math.sin(fa) * segGap;
+        c.a = norm(fa + Math.PI);
+      }
+
+      for (const c of clouds) {
+        c.x -= c.speed * dt;
+        if (c.x + c.w < -40) c.x = W + c.w * 0.5;
+      }
+
+      drawPalaceBackground(time);
+      drawDragon(time);
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
